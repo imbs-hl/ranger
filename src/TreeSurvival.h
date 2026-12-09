@@ -83,9 +83,9 @@ private:
   void findBestSplitValueLogRankUnordered(size_t nodeID, size_t varID, double& best_value, size_t& best_varID,
       double& best_logrank);
 
-  // Competing risks: Splitting on the event table of a node
+  // Brier score and competing risks: Splitting on the event table of a node
   bool usesEventTable() const {
-    return splitrule == LOGRANK && num_causes > 1;
+    return splitrule == BRIER || (splitrule == LOGRANK && num_causes > 1);
   }
   void computeNodeEventTable(size_t nodeID);
   void resetLeftChild();
@@ -94,6 +94,14 @@ private:
       double& best_decrease);
   void findBestSplitValueEventTableUnordered(size_t nodeID, size_t varID, double& best_value, size_t& best_varID,
       double& best_decrease);
+  double computeSplitStatistic(size_t num_samples_left, size_t num_samples_node) {
+    if (splitrule == BRIER) {
+      return computeBrierDecrease(num_samples_left, num_samples_node);
+    } else {
+      return computeLogRankCompetingRisks(num_samples_left);
+    }
+  }
+  double computeBrierDecrease(size_t num_samples_left, size_t num_samples_node);
   double computeLogRankCompetingRisks(size_t num_samples_left);
 
   bool findBestSplitExtraTrees(size_t nodeID, std::vector<size_t>& possible_split_varIDs);
@@ -133,7 +141,7 @@ private:
   std::vector<size_t> num_deaths;
   std::vector<size_t> num_samples_at_risk;
 
-  // Event table of the current node (competing risks splitting). Restricted to the timepoints of the
+  // Event table of the current node (Brier and competing risks splitting). Restricted to the timepoints of the
   // samples in the node, because the number at risk and the estimated curves only change there.
   static constexpr size_t NO_EVENT = static_cast<size_t>(-1);
   bool node_has_events { false };

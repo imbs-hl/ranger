@@ -174,7 +174,7 @@ bool TreeSurvival::findBestSplit(size_t nodeID, std::vector<size_t>& possible_sp
   size_t best_varID = 0;
   double best_value = 0;
 
-  // Competing risks splitting works on the event table of the node, shared by all split variables.
+  // Brier and competing risks splitting work on the event table of the node, shared by all split variables.
   // The death counts are only required to split with the other rules and in terminal nodes.
   bool use_event_table = usesEventTable();
   if (!save_node_stats && !use_event_table) {
@@ -538,7 +538,7 @@ void TreeSurvival::findBestSplitValueEventTable(size_t nodeID, size_t varID, dou
       continue;
     }
 
-    double decrease = computeLogRankCompetingRisks(num_samples_left_child);
+    double decrease = computeSplitStatistic(num_samples_left_child, num_samples_node);
     if (decrease <= 0) {
       continue;
     }
@@ -609,7 +609,7 @@ void TreeSurvival::findBestSplitValueEventTableUnordered(size_t nodeID, size_t v
       continue;
     }
 
-    double decrease = computeLogRankCompetingRisks(num_samples_left_child);
+    double decrease = computeSplitStatistic(num_samples_left_child, num_samples_node);
     if (decrease <= 0) {
       continue;
     }
@@ -623,6 +623,108 @@ void TreeSurvival::findBestSplitValueEventTableUnordered(size_t nodeID, size_t v
       best_decrease = decrease;
     }
   }
+}
+
+double TreeSurvival::computeBrierDecrease(size_t num_samples_left, size_t num_samples_node) {
+
+  // Decrease of the Brier score by the split, summed over all causes k and timepoints t:
+  //   sum_t N_left(t) * N_right(t) / (N_left(t) + N_right(t)) * sum_k (F_k,left(t) - F_k,right(t))^2,
+  // where F_k is the Aalen-Johansen estimate of the cumulative incidence function of cause k in a child node
+  // (one minus the Kaplan-Meier estimate for a single cause) and N(t) the effective sample size of a child node.
+  //
+  // Effective sample size: N(t) = n * G(t), with n the number of samples and G(t) the Kaplan-Meier estimate of the
+  // probability to be uncensored at t in the child node. This is the number of samples still under observation
+  // after t divided by the event-free survival S(t). Censoring increases the variance of the estimated curves,
+  // weighting with the plain sample sizes would favor splits by variables related to censoring.
+  // Without censoring N(t) = n and the statistic is the decrease of the summed variances (Gini impurities) of the
+  // event indicators 1(T <= t, cause = k), i.e. of the empirical Brier score.
+
+  size_t num_node_timepoints = node_timepointIDs.size();
+  size_t num_samples_right = num_samples_node - num_samples_left;
+
+  // Use the stack for the common small numbers of causes
+  const size_t max_causes_stack = 8;
+  double stack_left[max_causes_stack] = { 0 };
+  double stack_right[max_causes_stack] = { 0 };
+  std::vector<double> heap;
+  double* cif_left = stack_left;
+  double* cif_right = stack_right;
+  if (num_causes > max_causes_stack) {
+    heap.assign(2 * num_causes, 0);
+    cif_left = heap.data();
+    cif_right = heap.data() + num_causes;
+  }
+
+  double survival_left = 1;
+  double survival_right = 1;
+  double effective_size_left = (double) num_samples_left;
+  double effective_size_right = (double) num_samples_right;
+  size_t num_at_risk_left = num_samples_left - left_num_exits[0];
+  double sum_squares = 0;
+  double sum = 0;
+
+  for (size_t j = 0; j < num_node_timepoints; ++j) {
+    size_t num_at_risk_right = node_num_at_risk[j] - num_at_risk_left;
+
+    // Update cumulative incidences and event-free survival in both children
+    size_t num_events_left = 0;
+    size_t num_events_right = 0;
+    for (size_t k = 0; k < num_causes; ++k) {
+      size_t events_left = left_num_events[k * num_node_timepoints + j];
+      size_t events_right = node_num_events[k * num_node_timepoints + j] - events_left;
+      if (events_left > 0) {
+        cif_left[k] += survival_left * (double) events_left / (double) num_at_risk_left;
+        num_events_left += events_left;
+      }
+      if (events_right > 0) {
+        cif_right[k] += survival_right * (double) events_right / (double) num_at_risk_right;
+        num_events_right += events_right;
+      }
+    }
+    if (num_events_left > 0) {
+      // Exactly zero if all remaining samples had an event
+      survival_left = (num_events_left == num_at_risk_left) ? 0 : survival_left * (1 - (double) num_events_left
+          / (double) num_at_risk_left);
+    }
+    if (num_events_right > 0) {
+      survival_right = (num_events_right == num_at_risk_right) ? 0 : survival_right * (1 - (double) num_events_right
+          / (double) num_at_risk_right);
+    }
+    if (num_events_left > 0 || num_events_right > 0) {
+      sum_squares = 0;
+      for (size_t k = 0; k < num_causes; ++k) {
+        double diff = cif_left[k] - cif_right[k];
+        sum_squares += diff * diff;
+      }
+    }
+
+    // Effective sample sizes from the samples still under observation after this timepoint.
+    // Keep the last value if the survival dropped to zero, the censoring distribution is not identified after.
+    num_at_risk_left -= left_num_exits[j + 1];
+    num_at_risk_right = (j + 1 < num_node_timepoints) ? node_num_at_risk[j + 1] - num_at_risk_left : 0;
+    if (survival_left > 0) {
+      effective_size_left = (double) num_at_risk_left / survival_left;
+    }
+    if (survival_right > 0) {
+      effective_size_right = (double) num_at_risk_right / survival_right;
+    }
+
+    // Nothing to compare as soon as one child is not under observation anymore
+    if (effective_size_left <= 0 || effective_size_right <= 0) {
+      break;
+    }
+
+    // Curves are constant until the next timepoint of the node, count all timepoints until then
+    // (none if this is the ID after the last timepoint)
+    size_t next_timepointID = (j + 1 < num_node_timepoints) ? node_timepointIDs[j + 1] : num_timepoints;
+    if (next_timepointID <= node_timepointIDs[j]) {
+      break;
+    }
+    sum += sum_squares * (double) (next_timepointID - node_timepointIDs[j]) * effective_size_left
+        * effective_size_right / (effective_size_left + effective_size_right);
+  }
+
+  return sum / (double) num_timepoints;
 }
 
 double TreeSurvival::computeLogRankCompetingRisks(size_t num_samples_left) {

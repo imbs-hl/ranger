@@ -1,3 +1,6 @@
+# ranger 0.18.2
+* Add Brier score splitting rule for survival and competing risks
+
 # ranger 0.18.1
 * Add competing risks for survival forests
 

@@ -35,7 +35,7 @@
 ##' For factors classification trees are grown, for numeric values regression trees and for survival objects survival trees.
 ##' The Gini index is used as default splitting rule for classification.
 ##' For regression, the estimated response variances or maximally selected rank statistics (Wright et al. 2016) can be used.
-##' For Survival the log-rank test, a C-index based splitting rule (Schmid et al. 2015) and maximally selected rank statistics (Wright et al. 2016) are available.
+##' For Survival the log-rank test, a C-index based splitting rule (Schmid et al. 2015), maximally selected rank statistics (Wright et al. 2016) and a Brier score splitting rule are available.
 ##' For all tree types, forests of extremely randomized trees (Geurts et al. 2006) can be grown.
 ##'
 ##' With the \code{probability} option and factor dependent variable a probability forest is grown.
@@ -77,12 +77,19 @@
 ##' For more details and recommendations, see Probst et al. (2019). 
 ##' To find the best hyperparameters, consider hyperparameter tuning with the \code{tuneRanger} or \code{mlr3} packages.
 ##' 
+##' The \code{"brier"} splitting rule for survival selects the split which maximizes the decrease of the Brier score, summed over all timepoints (see \code{time.interest}). 
+##' For a split into a left and right child node this is \eqn{\sum_t w(t) (\hat{S}_L(t) - \hat{S}_R(t))^2} with \eqn{w(t) = N_L(t) N_R(t) / (N_L(t) + N_R(t))}, where \eqn{\hat{S}_L} and \eqn{\hat{S}_R} are the Kaplan-Meier estimates in the child nodes and \eqn{N_L(t)} and \eqn{N_R(t)} their effective sample sizes at time \eqn{t}. 
+##' The effective sample size of a node is the number of samples multiplied with the Kaplan-Meier estimate of the probability to be uncensored at \eqn{t}, which avoids a preference for splits by variables related to censoring. 
+##' Without censoring the effective sample size is the number of samples and the rule corresponds to the variance splitting rule applied to the survival status at all timepoints. 
+##' By default, the timepoints are all unique event times, which makes the splitting rule invariant to monotone transformations of time. Use \code{time.interest} to set other timepoints, e.g., an equidistant grid to integrate over time or a single timepoint to optimize for a fixed prediction horizon.
+##' 
 ##' Competing risks forests are grown if the status has more than one event type, i.e. for a \code{Surv()} object with a factor status (first level is censoring) or for a numeric status with values 0 (censoring), 1, 2, ... (causes) in the alternative interfaces.
 ##' The terminal nodes save the Aalen-Johansen estimates of the cumulative incidence functions of all causes, which are averaged over the trees and returned as \code{cif} (sample x time x cause). 
-##' The splitting rule is the sum of the squared log-rank statistics of the causes, \eqn{\sum_k U_k^2 / V_k}, where \eqn{U_k} and \eqn{V_k} are the score and variance of the log-rank test for the cause-specific hazard of cause \eqn{k} (events of other causes are censored). 
+##' The default \code{"logrank"} splitting rule is the sum of the squared log-rank statistics of the causes, \eqn{\sum_k U_k^2 / V_k}, where \eqn{U_k} and \eqn{V_k} are the score and variance of the log-rank test for the cause-specific hazard of cause \eqn{k} (events of other causes are censored). 
 ##' In contrast to the composite log-rank statistics of Ishwaran et al. (2014), which sum the scores of the causes, opposite effects of a variable on the causes do not cancel out. 
 ##' The out-of-bag prediction error is one minus the concordance index for competing risks (Wolbers et al. 2009) of the summed cumulative incidence function, averaged over all causes. 
-##' Only the \code{"logrank"} splitting rule is available for competing risks and local (casewise) importance is not.
+##' With the \code{"brier"} splitting rule the Brier score is summed over all causes, using the Aalen-Johansen estimates of the cumulative incidence functions in the child nodes. 
+##' Other splitting rules and local (casewise) importance are not available for competing risks.
 ##' 
 ##' Out-of-bag prediction error is calculated as accuracy (proportion of misclassified observations) for classification, as Brier score for probability estimation, as mean squared error (MSE) for regression and as one minus Harrell's C-index for survival.
 ##' Harrell's C-index is calculated based on the sum of the cumulative hazard function (CHF) over all timepoints, i.e., \code{rowSums(chf)}, where \code{chf} is the the out-of-bag CHF; for details, see Ishwaran et al. (2008).
@@ -129,8 +136,8 @@
 ##' @param class.weights Weights for the outcome classes (in order of the factor levels) in the splitting rule (cost sensitive learning). Classification and probability prediction only. For classification the weights are also applied in the majority vote in terminal nodes.
 ##' @param splitrule Splitting rule. For classification and probability estimation "gini", "extratrees" or "hellinger" with default "gini".
 ##'   For regression "variance", "extratrees", "maxstat", "beta" or "poisson" with default "variance".
-##'   For survival "logrank", "extratrees", "C" or "maxstat" with default "logrank". 
-##'   For survival with competing risks "logrank" (sum of the squared log-rank statistics of the causes, see below for details). 
+##'   For survival "logrank", "extratrees", "C", "maxstat" or "brier" with default "logrank". 
+##'   For survival with competing risks "logrank" (sum of the squared log-rank statistics of the causes) or "brier" with default "logrank", see below for details. 
 ##' @param num.random.splits For "extratrees" splitrule.: Number of random splits to consider for each candidate splitting variable.
 ##' @param alpha For "maxstat" splitrule: Significance threshold to allow splitting.
 ##' @param minprop For "maxstat" splitrule: Lower quantile of covariate distribution to be considered for splitting.
@@ -828,6 +835,12 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     } else {
       stop("Error: logrank splitrule applicable to survival data only.")
     }
+  } else if (splitrule == "brier") {
+    if (treetype == 5) {
+      splitrule.num <- 9
+    } else {
+      stop("Error: brier splitrule applicable to survival data only.")
+    }
   } else if (splitrule == "gini") {
     if (treetype %in% c(1, 9)) {
       splitrule.num <- 1
@@ -1039,8 +1052,8 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     }
     num.causes <- max(1, status)
     if (num.causes > 1) {
-      if (splitrule != "logrank") {
-        stop("Error: For competing risks only the 'logrank' splitrule is available.")
+      if (!(splitrule %in% c("logrank", "brier"))) {
+        stop("Error: For competing risks only the 'logrank' and 'brier' splitrules are available.")
       }
       if (importance.mode == 6) {
         stop("Error: Local (casewise) importance not available for competing risks.")
