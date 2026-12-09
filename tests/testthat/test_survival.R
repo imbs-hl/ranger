@@ -119,10 +119,11 @@ test_that("Survival error without covariates", {
                "Error: No covariates found.")
 })
 
-test_that("Survival error for competing risk data", {
-  sobj <- Surv(veteran$time, factor(sample(1:3, nrow(veteran), replace = TRUE)))
-  expect_error(ranger(y = sobj, x = veteran[, 1:2], num.trees = 5), 
-               "Error: Competing risks not supported yet\\. Use status=1 for events and status=0 for censoring\\.")
+test_that("Survival error for invalid status", {
+  expect_error(ranger(y = cbind(veteran$time, veteran$status - 1), x = veteran[, 1:2], num.trees = 5), 
+               "Error: Invalid status\\.")
+  expect_error(ranger(y = cbind(veteran$time, veteran$status / 2), x = veteran[, 1:2], num.trees = 5), 
+               "Error: Invalid status\\.")
 })
 
 test_that("Right unique time points without time.interest", {

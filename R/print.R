@@ -48,6 +48,9 @@ print.ranger <- function(x, ...) {
   cat("Splitrule:                       ", x$splitrule, "\n")
   if (x$treetype == "Survival") {
     cat("Number of unique death times:    ", length(x$unique.death.times), "\n")
+    if (!is.null(x$causes)) {
+      cat("Competing risks, causes:         ", paste(x$causes, collapse = ", "), "\n")
+    }
   }
   if (!is.null(x$splitrule) && x$splitrule == "extratrees" && !is.null(x$num.random.splits)) {
     cat("Number of random splits:         ", x$num.random.splits, "\n")

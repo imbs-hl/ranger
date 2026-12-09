@@ -12,6 +12,7 @@
 #include <set>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 
@@ -29,13 +30,14 @@ void ForestSurvival::loadForest(size_t num_trees, std::vector<std::vector<std::v
   this->num_trees = num_trees;
   this->unique_timepoints = unique_timepoints;
   data->setIsOrderedVariable(is_ordered_variable);
+  setNumCauses(forest_chf);
 
   // Create trees
   trees.reserve(num_trees);
   for (size_t i = 0; i < num_trees; ++i) {
     trees.push_back(
         std::make_unique<TreeSurvival>(forest_child_nodeIDs[i], forest_split_varIDs[i], forest_split_values[i],
-            forest_chf[i], &this->unique_timepoints, &response_timepointIDs));
+            forest_chf[i], &this->unique_timepoints, &response_timepointIDs, num_causes));
   }
 
   // Create thread ranges
@@ -79,6 +81,18 @@ void ForestSurvival::setUniqueTimepoints(const std::vector<double>& time_interes
   }
 }
 
+void ForestSurvival::setNumCauses(const std::vector<std::vector<std::vector<double>>>& forest_chf) {
+  // Terminal nodes save one curve per cause
+  for (auto& tree_chf : forest_chf) {
+    for (auto& node_chf : tree_chf) {
+      if (!node_chf.empty() && !unique_timepoints.empty()) {
+        num_causes = std::max<size_t>(1, node_chf.size() / unique_timepoints.size());
+        return;
+      }
+    }
+  }
+}
+
 std::vector<std::vector<std::vector<double>>> ForestSurvival::getChf() const {
   std::vector<std::vector<std::vector<double>>> result;
   result.reserve(num_trees);
@@ -119,17 +133,33 @@ void ForestSurvival::growInternal() {
   if (unique_timepoints.empty()) {
     setUniqueTimepoints(std::vector<double>());
   }
-  
-  
+
+  // Competing risks if more than one event type, status is the cause of the event
+  num_causes = 1;
+  for (size_t i = 0; i < num_samples; ++i) {
+    double status = data->get_y(i, 1);
+    if (status > (double) num_causes) {
+      num_causes = (size_t) status;
+    }
+  }
+  if (num_causes > 1) {
+    if (splitrule != LOGRANK) {
+      throw std::runtime_error("Only the logrank splitrule is available for competing risks.");
+    }
+    if (importance_mode == IMP_PERM_CASEWISE) {
+      throw std::runtime_error("Casewise importance not available for competing risks.");
+    }
+  }
+
   trees.reserve(num_trees);
   for (size_t i = 0; i < num_trees; ++i) {
-    trees.push_back(std::make_unique<TreeSurvival>(&unique_timepoints, &response_timepointIDs));
+    trees.push_back(std::make_unique<TreeSurvival>(&unique_timepoints, &response_timepointIDs, num_causes));
   }
 }
 
 void ForestSurvival::allocatePredictMemory() {
   size_t num_prediction_samples = data->getNumRows();
-  size_t num_timepoints = unique_timepoints.size();
+  size_t num_timepoints = unique_timepoints.size() * num_causes;
   if (predict_all) {
     predictions = std::vector<std::vector<std::vector<double>>>(num_prediction_samples,
         std::vector<std::vector<double>>(num_timepoints, std::vector<double>(num_trees, 0)));
@@ -144,8 +174,9 @@ void ForestSurvival::allocatePredictMemory() {
 
 void ForestSurvival::predictInternal(size_t sample_idx) {
   // For each timepoint sum over trees
+  size_t num_timepoints = unique_timepoints.size() * num_causes;
   if (predict_all) {
-    for (size_t j = 0; j < unique_timepoints.size(); ++j) {
+    for (size_t j = 0; j < num_timepoints; ++j) {
       for (size_t k = 0; k < num_trees; ++k) {
         predictions[sample_idx][j][k] = getTreePrediction(k, sample_idx)[j];
       }
@@ -155,19 +186,23 @@ void ForestSurvival::predictInternal(size_t sample_idx) {
       predictions[0][sample_idx][k] = getTreePredictionTerminalNodeID(k, sample_idx);
     }
   } else {
-    for (size_t j = 0; j < unique_timepoints.size(); ++j) {
-      double sample_time_prediction = 0;
-      for (size_t k = 0; k < num_trees; ++k) {
-        sample_time_prediction += getTreePrediction(k, sample_idx)[j];
+    // Sum over trees for all timepoints, one tree after the other
+    std::vector<double>& sample_prediction = predictions[0][sample_idx];
+    for (size_t k = 0; k < num_trees; ++k) {
+      const std::vector<double>& tree_prediction = getTreePrediction(k, sample_idx);
+      for (size_t j = 0; j < num_timepoints; ++j) {
+        sample_prediction[j] += tree_prediction[j];
       }
-      predictions[0][sample_idx][j] = sample_time_prediction / num_trees;
+    }
+    for (size_t j = 0; j < num_timepoints; ++j) {
+      sample_prediction[j] /= num_trees;
     }
   }
 }
 
 void ForestSurvival::computePredictionErrorInternal() {
 
-  size_t num_timepoints = unique_timepoints.size();
+  size_t num_timepoints = unique_timepoints.size() * num_causes;
 
   // For each sample sum over trees where sample is OOB
   std::vector<size_t> samples_oob_count;
@@ -178,7 +213,7 @@ void ForestSurvival::computePredictionErrorInternal() {
   for (size_t tree_idx = 0; tree_idx < num_trees; ++tree_idx) {
     for (size_t sample_idx = 0; sample_idx < trees[tree_idx]->getNumSamplesOob(); ++sample_idx) {
       size_t sampleID = trees[tree_idx]->getOobSampleIDs()[sample_idx];
-      std::vector<double> tree_sample_chf = getTreePrediction(tree_idx, sample_idx);
+      const std::vector<double>& tree_sample_chf = getTreePrediction(tree_idx, sample_idx);
 
       for (size_t time_idx = 0; time_idx < tree_sample_chf.size(); ++time_idx) {
         predictions[0][sampleID][time_idx] += tree_sample_chf[time_idx];
@@ -202,6 +237,21 @@ void ForestSurvival::computePredictionErrorInternal() {
       sum_chf.push_back(sum);
       oob_sampleIDs.push_back(i);
     }
+  }
+
+  // Competing risks: Mean over causes of the concordance index of the summed cumulative incidence
+  if (num_causes > 1) {
+    size_t num_unique_timepoints = unique_timepoints.size();
+    double concordance = 0;
+    for (size_t k = 0; k < num_causes; ++k) {
+      for (size_t i = 0; i < oob_sampleIDs.size(); ++i) {
+        auto first = predictions[0][oob_sampleIDs[i]].begin() + k * num_unique_timepoints;
+        sum_chf[i] = std::accumulate(first, first + num_unique_timepoints, 0.0);
+      }
+      concordance += computeConcordanceIndexCompetingRisks(*data, sum_chf, oob_sampleIDs, k + 1);
+    }
+    overall_prediction_error = 1 - concordance / num_causes;
+    return;
   }
 
   // Use all samples which are OOB at least once
@@ -254,7 +304,12 @@ void ForestSurvival::writePredictionFile() {
   }
   outfile << std::endl << std::endl;
 
-  outfile << "Cumulative hazard function, one row per sample: " << std::endl;
+  if (num_causes > 1) {
+    outfile << "Cumulative incidence functions of all causes (one cause after the other), one row per sample: "
+        << std::endl;
+  } else {
+    outfile << "Cumulative hazard function, one row per sample: " << std::endl;
+  }
   if (predict_all) {
     for (size_t k = 0; k < num_trees; ++k) {
       outfile << "Tree " << k << ":" << std::endl;
@@ -343,9 +398,12 @@ void ForestSurvival::loadFromFileInternal(std::ifstream& infile) {
     }
 
     // Create tree
+    if (!chf_vector.empty() && !unique_timepoints.empty()) {
+      num_causes = std::max<size_t>(1, chf_vector[0].size() / unique_timepoints.size());
+    }
     trees.push_back(
         std::make_unique<TreeSurvival>(child_nodeIDs, split_varIDs, split_values, chf, &unique_timepoints,
-            &response_timepointIDs));
+            &response_timepointIDs, num_causes));
   }
 }
 

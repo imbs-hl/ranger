@@ -24,7 +24,7 @@
 
 \item{data}{New test data of class \code{data.frame} or \code{gwaa.data} (GenABEL).}
 
-\item{predict.all}{Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree).}
+\item{predict.all}{Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree). For competing risks the cumulative incidence functions are a 4d array (sample x time x cause x tree).}
 
 \item{num.trees}{Number of trees used for prediction. The first \code{num.trees} in the forest are used.}
 
@@ -49,8 +49,10 @@ Object of class \code{ranger.prediction} with elements
   \tabular{ll}{
       \code{predictions}    \tab Predicted classes/values (only for classification and regression)  \cr
       \code{unique.death.times} \tab Unique death times (only for survival). \cr
-      \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival). \cr
-      \code{survival} \tab Estimated survival function for each sample (only for survival). \cr
+      \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival, not for competing risks). \cr
+      \code{survival} \tab Estimated survival function for each sample (only for survival). With competing risks the event-free survival. \cr
+      \code{cif} \tab Estimated cumulative incidence function for each sample, timepoint and cause (only for competing risks). \cr
+      \code{causes} \tab Names of the causes (only for competing risks). \cr
       \code{num.trees}   \tab Number of trees. \cr
       \code{num.independent.variables} \tab Number of independent variables. \cr
       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr

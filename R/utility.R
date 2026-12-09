@@ -94,3 +94,14 @@ convert.pre.xy <- function(forest, trees = 1:forest$num.trees) {
 }
 
 
+
+# Competing risks: Convert predictions with one column per cause and timepoint (cause-major) to an array 
+# of cumulative incidence functions (sample x time x cause).
+cif.array <- function(predictions, causes) {
+  if (!is.matrix(predictions)) {
+    predictions <- matrix(predictions, nrow = 1)
+  }
+  num.timepoints <- ncol(predictions) / length(causes)
+  array(predictions, dim = c(nrow(predictions), num.timepoints, length(causes)), 
+        dimnames = list(NULL, NULL, causes))
+}

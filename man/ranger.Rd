@@ -82,7 +82,8 @@ ranger(
 
 \item{splitrule}{Splitting rule. For classification and probability estimation "gini", "extratrees" or "hellinger" with default "gini".
 For regression "variance", "extratrees", "maxstat", "beta" or "poisson" with default "variance".
-For survival "logrank", "extratrees", "C" or "maxstat" with default "logrank".}
+For survival "logrank", "extratrees", "C" or "maxstat" with default "logrank". 
+For survival with competing risks "logrank" (sum of the squared log-rank statistics of the causes, see below for details).}
 
 \item{num.random.splits}{For "extratrees" splitrule.: Number of random splits to consider for each candidate splitting variable.}
 
@@ -133,7 +134,7 @@ If a terminal node has only 0 responses, the estimate is set to \eqn{\alpha 0 + 
 
 \item{dependent.variable.name}{Name of dependent variable, needed if no formula given. For survival forests this is the time variable.}
 
-\item{status.variable.name}{Name of status variable, only applicable to survival data and needed if no formula given. Use 1 for event and 0 for censoring.}
+\item{status.variable.name}{Name of status variable, only applicable to survival data and needed if no formula given. Use 1 for event and 0 for censoring. For competing risks use 1, 2, ... for the causes.}
 
 \item{classification}{Set to \code{TRUE} to grow a classification forest. Only needed if the data is a matrix or the response numeric.}
 
@@ -153,8 +154,10 @@ Object of class \code{ranger} with elements
   \item{\code{r.squared}}{R squared. Also called explained variance or coefficient of determination (regression only). Computed on out-of-bag data.}
   \item{\code{confusion.matrix}}{Contingency table for classes and predictions based on out-of-bag samples (classification only).}
   \item{\code{unique.death.times}}{Unique death times (survival only).}
-  \item{\code{chf}}{Estimated cumulative hazard function for each sample (survival only).}
-  \item{\code{survival}}{Estimated survival function for each sample (survival only).}
+  \item{\code{chf}}{Estimated cumulative hazard function for each sample (survival only, not for competing risks).}
+  \item{\code{survival}}{Estimated survival function for each sample (survival only). With competing risks the event-free survival.}
+  \item{\code{cif}}{Estimated cumulative incidence function for each sample, timepoint and cause (competing risks only).}
+  \item{\code{causes}}{Names of the causes (competing risks only).}
   \item{\code{call}}{Function call.}
   \item{\code{num.trees}}{Number of trees.}
   \item{\code{num.independent.variables}}{Number of independent variables.}
@@ -219,6 +222,13 @@ While random forests are known for their robustness, default hyperparameters not
 For example, for high dimensional data, increasing the \code{mtry} value and the number of trees \code{num.trees} is recommended. 
 For more details and recommendations, see Probst et al. (2019). 
 To find the best hyperparameters, consider hyperparameter tuning with the \code{tuneRanger} or \code{mlr3} packages.
+
+Competing risks forests are grown if the status has more than one event type, i.e. for a \code{Surv()} object with a factor status (first level is censoring) or for a numeric status with values 0 (censoring), 1, 2, ... (causes) in the alternative interfaces.
+The terminal nodes save the Aalen-Johansen estimates of the cumulative incidence functions of all causes, which are averaged over the trees and returned as \code{cif} (sample x time x cause). 
+The splitting rule is the sum of the squared log-rank statistics of the causes, \eqn{\sum_k U_k^2 / V_k}, where \eqn{U_k} and \eqn{V_k} are the score and variance of the log-rank test for the cause-specific hazard of cause \eqn{k} (events of other causes are censored). 
+In contrast to the composite log-rank statistics of Ishwaran et al. (2014), which sum the scores of the causes, opposite effects of a variable on the causes do not cancel out. 
+The out-of-bag prediction error is one minus the concordance index for competing risks (Wolbers et al. 2009) of the summed cumulative incidence function, averaged over all causes. 
+Only the \code{"logrank"} splitting rule is available for competing risks and local (casewise) importance is not.
 
 Out-of-bag prediction error is calculated as accuracy (proportion of misclassified observations) for classification, as Brier score for probability estimation, as mean squared error (MSE) for regression and as one minus Harrell's C-index for survival.
 Harrell's C-index is calculated based on the sum of the cumulative hazard function (CHF) over all timepoints, i.e., \code{rowSums(chf)}, where \code{chf} is the the out-of-bag CHF; for details, see Ishwaran et al. (2008).
@@ -297,6 +307,8 @@ ranger(trait ~ ., data = dat.gwaa)
   \item Nembrini, S., Koenig, I. R. & Wright, M. N. (2018). The revival of the Gini Importance? Bioinformatics. \doi{10.1093/bioinformatics/bty373}.
   \item Breiman, L. (2001). Random forests. Mach Learn, 45:5-32. \doi{10.1023/A:1010933404324}. 
   \item Ishwaran, H., Kogalur, U. B., Blackstone, E. H., & Lauer, M. S. (2008). Random survival forests. Ann Appl Stat 2:841-860. \doi{10.1097/JTO.0b013e318233d835}. 
+  \item Ishwaran, H., Gerds, T. A., Kogalur, U. B., Moore, R. D., Gange, S. J. & Lau, B. M. (2014). Random survival forests for competing risks. Biostatistics 15:757-773. \doi{10.1093/biostatistics/kxu010}.
+  \item Wolbers, M., Koller, M. T., Witteman, J. C. M. & Steyerberg, E. W. (2009). Prognostic models with competing risks: methods and application to coronary risk prediction. Epidemiology 20:555-561. \doi{10.1097/EDE.0b013e3181a39056}.
   \item Malley, J. D., Kruppa, J., Dasgupta, A., Malley, K. G., & Ziegler, A. (2012). Probability machines: consistent probability estimation using nonparametric learning machines. Methods Inf Med 51:74-81. \doi{10.3414/ME00-01-0052}.
   \item Hastie, T., Tibshirani, R., Friedman, J. (2009). The Elements of Statistical Learning. Springer, New York. 2nd edition.
   \item Geurts, P., Ernst, D., Wehenkel, L. (2006). Extremely randomized trees. Mach Learn 63:3-42. \doi{10.1007/s10994-006-6226-1}.

@@ -43,7 +43,7 @@
 ##' @title Ranger prediction
 ##' @param object Ranger \code{ranger.forest} object.
 ##' @param data New test data of class \code{data.frame} or \code{gwaa.data} (GenABEL). 
-##' @param predict.all Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree).
+##' @param predict.all Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree). For competing risks the cumulative incidence functions are a 4d array (sample x time x cause x tree).
 ##' @param num.trees Number of trees used for prediction. The first \code{num.trees} in the forest are used.
 ##' @param type Type of prediction. One of 'response', 'se', 'terminalNodes', 'quantiles' with default 'response'. See below for details.
 ##' @param se.method Method to compute standard errors. One of 'jack', 'infjack' with default 'infjack'. Only applicable if type = 'se'. See below for details.
@@ -56,8 +56,10 @@
 ##'   \tabular{ll}{
 ##'       \code{predictions}    \tab Predicted classes/values (only for classification and regression)  \cr
 ##'       \code{unique.death.times} \tab Unique death times (only for survival). \cr
-##'       \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival). \cr
-##'       \code{survival} \tab Estimated survival function for each sample (only for survival). \cr
+##'       \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival, not for competing risks). \cr
+##'       \code{survival} \tab Estimated survival function for each sample (only for survival). With competing risks the event-free survival. \cr
+##'       \code{cif} \tab Estimated cumulative incidence function for each sample, timepoint and cause (only for competing risks). \cr
+##'       \code{causes} \tab Names of the causes (only for competing risks). \cr
 ##'       \code{num.trees}   \tab Number of trees. \cr
 ##'       \code{num.independent.variables} \tab Number of independent variables. \cr
 ##'       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr
@@ -323,9 +325,27 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
       ## Empty
     } else if (forest$treetype == "Survival") {
       result$unique.death.times <- forest$unique.death.times
-      result$chf <- result$predictions
-      result$predictions <- NULL
-      result$survival <- exp(-result$chf)
+      if (!is.null(forest$causes)) {
+        ## Competing risks: Cumulative incidence function for each cause and event-free survival
+        num.timepoints <- length(forest$unique.death.times)
+        if (predict.all) {
+          ## Sample x time x cause x tree
+          dims <- dim(result$predictions)
+          result$cif <- array(result$predictions, 
+                              dim = c(dims[1], num.timepoints, length(forest$causes), dims[3]), 
+                              dimnames = list(NULL, NULL, forest$causes, NULL))
+          result$survival <- 1 - apply(unname(result$cif), c(1, 2, 4), sum)
+        } else {
+          result$cif <- cif.array(result$predictions, forest$causes)
+          result$survival <- 1 - rowSums(unname(result$cif), dims = 2)
+        }
+        result$causes <- forest$causes
+        result$predictions <- NULL
+      } else {
+        result$chf <- result$predictions
+        result$predictions <- NULL
+        result$survival <- exp(-result$chf)
+      }
     } else if (forest$treetype == "Probability estimation") {
       if (predict.all) {
         ## Set colnames and sort by levels
@@ -444,7 +464,7 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
 ##' @title Ranger prediction
 ##' @param object Ranger \code{ranger} object.
 ##' @param data New test data of class \code{data.frame} or \code{gwaa.data} (GenABEL).
-##' @param predict.all Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree).
+##' @param predict.all Return individual predictions for each tree instead of aggregated predictions for all trees. Return a matrix (sample x tree) for classification and regression, a 3d array for probability estimation (sample x class x tree) and survival (sample x time x tree). For competing risks the cumulative incidence functions are a 4d array (sample x time x cause x tree).
 ##' @param num.trees Number of trees used for prediction. The first \code{num.trees} in the forest are used.
 ##' @param type Type of prediction. One of 'response', 'se', 'terminalNodes', 'quantiles' with default 'response'. See below for details.
 ##' @param se.method Method to compute standard errors. One of 'jack', 'infjack' with default 'infjack'. Only applicable if type = 'se'. See below for details.
@@ -458,8 +478,10 @@ predict.ranger.forest <- function(object, data, predict.all = FALSE,
 ##'   \tabular{ll}{
 ##'       \code{predictions}    \tab Predicted classes/values (only for classification and regression)  \cr
 ##'       \code{unique.death.times} \tab Unique death times (only for survival). \cr
-##'       \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival). \cr
-##'       \code{survival} \tab Estimated survival function for each sample (only for survival). \cr
+##'       \code{chf} \tab Estimated cumulative hazard function for each sample (only for survival, not for competing risks). \cr
+##'       \code{survival} \tab Estimated survival function for each sample (only for survival). With competing risks the event-free survival. \cr
+##'       \code{cif} \tab Estimated cumulative incidence function for each sample, timepoint and cause (only for competing risks). \cr
+##'       \code{causes} \tab Names of the causes (only for competing risks). \cr
 ##'       \code{num.trees}   \tab Number of trees. \cr
 ##'       \code{num.independent.variables} \tab Number of independent variables. \cr
 ##'       \code{treetype}    \tab Type of forest/tree. Classification, regression or survival. \cr
