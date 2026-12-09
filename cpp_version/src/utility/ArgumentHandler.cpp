@@ -370,6 +370,9 @@ int ArgumentHandler::processArguments() {
         case 8:
           splitrule = POISSON;
           break;
+        case 9:
+          splitrule = BRIER;
+          break;
         default:
           throw std::runtime_error("");
           break;
@@ -531,7 +534,8 @@ void ArgumentHandler::checkArguments() {
       || (splitrule == MAXSTAT && (treetype != TREE_SURVIVAL && treetype != TREE_REGRESSION))
       || (splitrule == BETA && treetype != TREE_REGRESSION)
       || (splitrule == HELLINGER && treetype != TREE_CLASSIFICATION && treetype != TREE_PROBABILITY)
-      || (splitrule == POISSON && treetype != TREE_REGRESSION)) {
+      || (splitrule == POISSON && treetype != TREE_REGRESSION)
+      || (splitrule == BRIER && treetype != TREE_SURVIVAL)) {
     throw std::runtime_error("Illegal splitrule selected. See '--help' for details.");
   }
 
@@ -541,8 +545,9 @@ void ArgumentHandler::checkArguments() {
   }
 
   // Unordered survival splitting only available for logrank or extratrees splitrule
-  if (treetype == TREE_SURVIVAL && !catvars.empty() && (splitrule != LOGRANK && splitrule != EXTRATREES)) {
-    throw std::runtime_error("Unordered splitting in survival trees only available for LOGRANK splitrule.");
+  if (treetype == TREE_SURVIVAL && !catvars.empty()
+      && (splitrule != LOGRANK && splitrule != EXTRATREES && splitrule != BRIER)) {
+    throw std::runtime_error("Unordered splitting in survival trees only available for LOGRANK and BRIER splitrules.");
   }
 
   // Memory save option not allowed in unordered extratrees mode
@@ -680,6 +685,7 @@ void ArgumentHandler::displayHelp() {
   std::cout << "    " << "                              RULE = 6: BETA for Regression, only for (0,1) bounded outcomes." << std::endl;
   std::cout << "    " << "                              RULE = 7: Hellinger for Classification, not available for Regression and Survival." << std::endl;
   std::cout << "    " << "                              RULE = 8: Poisson for Regression, not available for Classification and Survival." << std::endl;
+  std::cout << "    " << "                              RULE = 9: Brier score for Survival, not available for Classification and Regression." << std::endl;
   std::cout << "    " << "                              (Default: 1)" << std::endl;
   std::cout << "    "
       << "--randomsplits N              Number of random splits to consider for each splitting variable (ExtraTrees splitrule only)."

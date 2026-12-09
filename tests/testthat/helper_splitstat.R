@@ -1,9 +1,40 @@
 ## Brute-force reference implementations of the split statistics based on the event table of a node
-## (competing risks), used to check the C++ implementation.
+## (Brier score and competing risks), used to check the C++ implementation.
 
 ## ID of the first timepoint >= time, as in ranger. One more than the number of timepoints if observed longer.
 ref_timepoint_id <- function(time, grid) {
   findInterval(time, grid, left.open = TRUE) + 1
+}
+
+## Aalen-Johansen estimates of the cumulative incidence functions and effective sample size at all timepoints
+ref_cif <- function(time, status, grid, num.causes) {
+  id <- ref_timepoint_id(time, grid)
+  surv <- 1
+  cur <- rep(0, num.causes)
+  cif <- matrix(0, length(grid), num.causes)
+  ess <- rep(length(time), length(grid))
+  for (g in seq_along(grid)) {
+    at.risk <- sum(id >= g)
+    if (at.risk > 0) {
+      events <- sapply(seq_len(num.causes), function(k) sum(id == g & status == k))
+      cur <- cur + surv * events / at.risk
+      surv <- if (sum(events) == at.risk) 0 else surv * (1 - sum(events) / at.risk)
+    }
+    cif[g, ] <- cur
+    ## Number under observation after the timepoint divided by event-free survival, last value if survival is zero
+    ess[g] <- if (surv > 0) sum(id > g) / surv else if (g > 1) ess[g - 1] else length(time)
+  }
+  list(cif = cif, ess = ess)
+}
+
+## Decrease of the Brier score, summed over the causes and timepoints
+ref_brier <- function(time, status, left, grid, num.causes) {
+  a <- ref_cif(time[left], status[left], grid, num.causes)
+  b <- ref_cif(time[!left], status[!left], grid, num.causes)
+  weight <- ifelse(a$ess + b$ess > 0, a$ess * b$ess / (a$ess + b$ess), 0)
+  ## No contribution after one child is not under observation anymore
+  weight <- weight * (cumsum(weight == 0) == 0)
+  sum(weight * rowSums((a$cif - b$cif)^2)) / length(grid)
 }
 
 ## Sum of the squared log-rank statistics of the causes (cause-specific hazards)
@@ -41,7 +72,9 @@ ref_best_split <- function(x, time, status, splitrule = "logrank", min.bucket = 
     for (i in seq_len(length(values) - 1)) {
       left <- x[, j] <= values[i]
       if (sum(left) < min.bucket || sum(!left) < min.bucket) next
-      stat <- ref_logrank_cr(time, status, left, grid, num.causes)
+      stat <- switch(splitrule,
+                     brier = ref_brier(time, status, left, grid, num.causes),
+                     logrank = ref_logrank_cr(time, status, left, grid, num.causes))
       if (stat > 0 && stat > best$stat * (1 + 1e-12)) {
         best <- list(stat = stat, varID = j, value = (values[i] + values[i + 1]) / 2)
       }

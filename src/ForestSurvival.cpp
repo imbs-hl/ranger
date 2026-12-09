@@ -143,8 +143,8 @@ void ForestSurvival::growInternal() {
     }
   }
   if (num_causes > 1) {
-    if (splitrule != LOGRANK) {
-      throw std::runtime_error("Only the logrank splitrule is available for competing risks.");
+    if (splitrule != LOGRANK && splitrule != BRIER) {
+      throw std::runtime_error("Only the logrank and Brier splitrules are available for competing risks.");
     }
     if (importance_mode == IMP_PERM_CASEWISE) {
       throw std::runtime_error("Casewise importance not available for competing risks.");

@@ -90,20 +90,36 @@ test_that("split of root node is the best split, competing risks", {
     dat.split <- sim_split_data(n = c(20, 50, 100)[i %% 3 + 1], num.causes = 2 + i %% 2, 
                                 censoring.rate = c(0.01, 0.5, 2)[i %% 3 + 1], ties = i > 6)
     if (max(dat.split$status) < 2) next
-    expect_equal(root_split(dat.split$x, dat.split$time, dat.split$status, "logrank"), 
-                 ref_best_split(dat.split$x, dat.split$time, dat.split$status, "logrank"), info = i)
+    for (splitrule in c("logrank", "brier")) {
+      expect_equal(root_split(dat.split$x, dat.split$time, dat.split$status, splitrule), 
+                   ref_best_split(dat.split$x, dat.split$time, dat.split$status, splitrule), 
+                   info = paste(splitrule, i))
+    }
   }
 })
 
 test_that("competing risks forest works with unordered factors and importance", {
-  for (ruf in c("ignore", "order", "partition")) {
-    rf <- ranger(form, dat, num.trees = 5, respect.unordered.factors = ruf)
-    expect_is(rf, "ranger")
+  for (splitrule in c("logrank", "brier")) {
+    for (ruf in c("ignore", "order", "partition")) {
+      rf <- ranger(form, dat, num.trees = 5, splitrule = splitrule, respect.unordered.factors = ruf)
+      expect_is(rf, "ranger")
+    }
+    rf <- ranger(form, dat, num.trees = 5, splitrule = splitrule, importance = "permutation")
+    expect_length(rf$variable.importance, length(covariates))
+    rf <- ranger(form, dat, num.trees = 5, splitrule = splitrule, importance = "impurity")
+    expect_length(rf$variable.importance, length(covariates))
   }
-  rf <- ranger(form, dat, num.trees = 5, importance = "permutation")
-  expect_length(rf$variable.importance, length(covariates))
-  rf <- ranger(form, dat, num.trees = 5, importance = "impurity")
-  expect_length(rf$variable.importance, length(covariates))
+})
+
+test_that("brier splitting works for competing risks", {
+  rf <- ranger(form, dat, num.trees = 20, splitrule = "brier")
+  expect_equal(rf$splitrule, "brier")
+  expect_equal(dim(rf$cif), c(nrow(dat), length(timepoints(rf)), 2))
+  expect_true(all(rf$cif >= 0 & rf$cif <= 1, na.rm = TRUE))
+  expect_lt(rf$prediction.error, 0.5)
+  
+  rf <- ranger(form, dat, num.trees = 5, splitrule = "brier", time.interest = 10)
+  expect_equal(dim(rf$cif), c(nrow(dat), 10, 2))
 })
 
 test_that("competing risks forest works with time.interest", {
@@ -138,6 +154,10 @@ test_that("log-rank splitting for competing risks finds opposite effects", {
   ## Not found if the causes are ignored
   split <- root_split(x, pmin(t.event, t.cens), as.numeric(t.event <= t.cens), "logrank")
   expect_lt(split$stat, 3)
+  
+  ## Brier splitting
+  split <- root_split(x, pmin(t.event, t.cens), ifelse(t.event <= t.cens, cause, 0), "brier")
+  expect_equal(split$varID, 1)
 })
 
 test_that("competing risks forest can be deforested", {
@@ -166,7 +186,7 @@ test_that("cause without events has zero cumulative incidence", {
 test_that("errors for unsupported settings with competing risks", {
   for (splitrule in c("maxstat", "extratrees", "C")) {
     expect_error(ranger(form, dat, num.trees = 5, splitrule = splitrule), 
-                 "Error: For competing risks only the 'logrank' splitrule is available\\.")
+                 "Error: For competing risks only the 'logrank' and 'brier' splitrules are available\\.")
   }
   expect_error(ranger(form, dat, num.trees = 5, importance = "permutation", local.importance = TRUE), 
                "Error: Local \\(casewise\\) importance not available for competing risks\\.")
