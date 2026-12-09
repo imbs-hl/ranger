@@ -1,3 +1,6 @@
+# ranger 0.18.1
+* Add competing risks for survival forests
+
 
 # ranger 0.18.0
 * New CRAN version

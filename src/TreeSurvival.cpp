@@ -21,23 +21,24 @@
 
 namespace ranger {
 
-TreeSurvival::TreeSurvival(std::vector<double>* unique_timepoints, std::vector<size_t>* response_timepointIDs) :
-    unique_timepoints(unique_timepoints), response_timepointIDs(response_timepointIDs), num_deaths(0), num_samples_at_risk(
-        0) {
+TreeSurvival::TreeSurvival(std::vector<double>* unique_timepoints, std::vector<size_t>* response_timepointIDs,
+    size_t num_causes) :
+    unique_timepoints(unique_timepoints), response_timepointIDs(response_timepointIDs), num_causes(num_causes), num_deaths(
+        0), num_samples_at_risk(0) {
   this->num_timepoints = unique_timepoints->size();
 }
 
 TreeSurvival::TreeSurvival(std::vector<std::vector<size_t>>& child_nodeIDs, std::vector<size_t>& split_varIDs,
     std::vector<double>& split_values, std::vector<std::vector<double>> chf, std::vector<double>* unique_timepoints,
-    std::vector<size_t>* response_timepointIDs) :
+    std::vector<size_t>* response_timepointIDs, size_t num_causes) :
     Tree(child_nodeIDs, split_varIDs, split_values), unique_timepoints(unique_timepoints), response_timepointIDs(
-        response_timepointIDs), chf(chf), num_deaths(0), num_samples_at_risk(0) {
+        response_timepointIDs), num_causes(num_causes), chf(chf), num_deaths(0), num_samples_at_risk(0) {
   this->num_timepoints = unique_timepoints->size();
 }
 
 void TreeSurvival::allocateMemory() {
-  // Number of deaths and samples at risk for each timepoint
-  num_deaths.resize(num_timepoints);
+  // Number of deaths (per cause) and samples at risk for each timepoint
+  num_deaths.resize(num_causes * num_timepoints);
   num_samples_at_risk.resize(num_timepoints);
 }
 
@@ -61,6 +62,30 @@ void TreeSurvival::createEmptyNodeInternal() {
 }
 
 void TreeSurvival::computeSurvival(size_t nodeID) {
+
+  // Competing risks: Aalen-Johansen estimate of the cumulative incidence function of each cause
+  if (num_causes > 1) {
+    std::vector<double> cif(num_causes * num_timepoints);
+    std::vector<double> cif_value(num_causes, 0);
+    double survival = 1;
+    for (size_t t = 0; t < num_timepoints; ++t) {
+      if (num_samples_at_risk[t] != 0) {
+        size_t num_events = 0;
+        for (size_t k = 0; k < num_causes; ++k) {
+          size_t num_events_cause = num_deaths[k * num_timepoints + t];
+          cif_value[k] += survival * (double) num_events_cause / (double) num_samples_at_risk[t];
+          num_events += num_events_cause;
+        }
+        survival *= 1 - (double) num_events / (double) num_samples_at_risk[t];
+      }
+      for (size_t k = 0; k < num_causes; ++k) {
+        cif[k * num_timepoints + t] = cif_value[k];
+      }
+    }
+    chf[nodeID] = cif;
+    return;
+  }
+
   std::vector<double> chf_temp;
   chf_temp.reserve(num_timepoints);
   double chf_value = 0;
@@ -74,6 +99,20 @@ void TreeSurvival::computeSurvival(size_t nodeID) {
 }
 
 double TreeSurvival::computePredictionAccuracyInternal(std::vector<double>* prediction_error_casewise) {
+
+  // Competing risks: Mean over causes of the concordance index of the summed cumulative incidence
+  if (num_causes > 1) {
+    double concordance = 0;
+    std::vector<double> sum_cif(prediction_terminal_nodeIDs.size());
+    for (size_t k = 0; k < num_causes; ++k) {
+      for (size_t i = 0; i < prediction_terminal_nodeIDs.size(); ++i) {
+        auto first = chf[prediction_terminal_nodeIDs[i]].begin() + k * num_timepoints;
+        sum_cif[i] = std::accumulate(first, first + num_timepoints, 0.0);
+      }
+      concordance += computeConcordanceIndexCompetingRisks(*data, sum_cif, oob_sampleIDs, k + 1);
+    }
+    return concordance / num_causes;
+  }
 
   // Compute summed chf for samples
   std::vector<double> sum_chf;
@@ -135,13 +174,19 @@ bool TreeSurvival::findBestSplit(size_t nodeID, std::vector<size_t>& possible_sp
   size_t best_varID = 0;
   double best_value = 0;
 
-  if (!save_node_stats) {
+  // Competing risks splitting works on the event table of the node, shared by all split variables.
+  // The death counts are only required to split with the other rules and in terminal nodes.
+  bool use_event_table = usesEventTable();
+  if (!save_node_stats && !use_event_table) {
     computeDeathCounts(nodeID);
   }
 
   // Stop if maximum node size or depth reached
   if (num_samples_node <= (*min_node_size)[0] || (nodeID >= last_left_nodeID && max_depth > 0 && depth >= max_depth)) {
     if (!save_node_stats) {
+      if (use_event_table) {
+        computeDeathCounts(nodeID);
+      }
       computeSurvival(nodeID);
     }
     return true;
@@ -150,11 +195,25 @@ bool TreeSurvival::findBestSplit(size_t nodeID, std::vector<size_t>& possible_sp
   // Stop early if no split posssible
   if (num_samples_node >= 2 * (*min_bucket)[0]) {
 
+    if (use_event_table) {
+      computeNodeEventTable(nodeID);
+    }
+
     // For all possible split variables
     for (auto& varID : possible_split_varIDs) {
 
       // Find best split value, if ordered consider all values as split values, else all 2-partitions
-      if (data->isOrderedVariable(varID)) {
+      if (use_event_table) {
+        // No split possible without events
+        if (!node_has_events) {
+          break;
+        }
+        if (data->isOrderedVariable(varID)) {
+          findBestSplitValueEventTable(nodeID, varID, best_value, best_varID, best_decrease);
+        } else {
+          findBestSplitValueEventTableUnordered(nodeID, varID, best_value, best_varID, best_decrease);
+        }
+      } else if (data->isOrderedVariable(varID)) {
         if (splitrule == LOGRANK) {
           findBestSplitValueLogRank(nodeID, varID, best_value, best_varID, best_decrease);
         } else if (splitrule == AUC || splitrule == AUC_IGNORE_TIES) {
@@ -170,6 +229,9 @@ bool TreeSurvival::findBestSplit(size_t nodeID, std::vector<size_t>& possible_sp
   // Stop and save CHF if no good split found (this is terminal node).
   if (best_decrease < 0) {
     if (!save_node_stats) {
+      if (use_event_table) {
+        computeDeathCounts(nodeID);
+      }
       computeSurvival(nodeID);
     }
     return true;
@@ -331,10 +393,8 @@ bool TreeSurvival::findBestSplitMaxstat(size_t nodeID, std::vector<size_t>& poss
 void TreeSurvival::computeDeathCounts(size_t nodeID) {
 
   // Initialize
-  for (size_t i = 0; i < num_timepoints; ++i) {
-    num_deaths[i] = 0;
-    num_samples_at_risk[i] = 0;
-  }
+  std::fill(num_deaths.begin(), num_deaths.end(), 0);
+  std::fill(num_samples_at_risk.begin(), num_samples_at_risk.end(), 0);
 
   for (size_t pos = start_pos[nodeID]; pos < end_pos[nodeID]; ++pos) {
     size_t sampleID = sampleIDs[pos];
@@ -349,11 +409,266 @@ void TreeSurvival::computeDeathCounts(size_t nodeID) {
     // Now t is the survival time, add to at risk and to death if death
     if (t < num_timepoints) {
       ++num_samples_at_risk[t];
-      if (data->get_y(sampleID, 1) == 1) {
+      double status = data->get_y(sampleID, 1);
+      if (num_causes > 1) {
+        // Competing risks: Status is the cause of the event
+        if (status >= 1) {
+          ++num_deaths[((size_t) status - 1) * num_timepoints + t];
+        }
+      } else if (status == 1) {
         ++num_deaths[t];
       }
     }
   }
+}
+
+void TreeSurvival::computeNodeEventTable(size_t nodeID) {
+
+  size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
+  node_has_events = false;
+  if (num_timepoints == 0) {
+    return;
+  }
+  double last_timepoint = (*unique_timepoints)[num_timepoints - 1];
+
+  // Timepoint ID and cause of each sample, same conventions as in computeDeathCounts()
+  sample_timepointID.resize(num_samples_node);
+  sample_event.resize(num_samples_node);
+  for (size_t i = 0; i < num_samples_node; ++i) {
+    size_t sampleID = sampleIDs[start_pos[nodeID] + i];
+
+    // Samples observed longer than the last timepoint are at risk at all timepoints and still under observation
+    // after, they get an ID after the last timepoint and never have an event
+    if (data->get_y(sampleID, 0) > last_timepoint) {
+      sample_timepointID[i] = num_timepoints;
+      sample_event[i] = NO_EVENT;
+      continue;
+    }
+    sample_timepointID[i] = (*response_timepointIDs)[sampleID];
+
+    // Save cause in sample_event for now, replaced by index in event table below
+    double status = data->get_y(sampleID, 1);
+    if (status >= 1) {
+      sample_event[i] = (size_t) status - 1;
+      node_has_events = true;
+    } else {
+      sample_event[i] = NO_EVENT;
+    }
+  }
+
+  // Timepoints of the samples in this node
+  node_timepointIDs = sample_timepointID;
+  std::sort(node_timepointIDs.begin(), node_timepointIDs.end());
+  node_timepointIDs.erase(std::unique(node_timepointIDs.begin(), node_timepointIDs.end()), node_timepointIDs.end());
+  size_t num_node_timepoints = node_timepointIDs.size();
+
+  // Count events and samples at risk
+  node_num_events.assign(num_causes * num_node_timepoints, 0);
+  node_num_at_risk.assign(num_node_timepoints, 0);
+  sample_exit.resize(num_samples_node);
+  std::vector<size_t> num_exits(num_node_timepoints + 1, 0);
+  for (size_t i = 0; i < num_samples_node; ++i) {
+    // A sample is at risk at all node timepoints up to its own timepoint
+    sample_exit[i] = std::upper_bound(node_timepointIDs.begin(), node_timepointIDs.end(), sample_timepointID[i])
+        - node_timepointIDs.begin();
+    ++num_exits[sample_exit[i]];
+
+    if (sample_event[i] != NO_EVENT) {
+      sample_event[i] = sample_event[i] * num_node_timepoints + sample_exit[i] - 1;
+      ++node_num_events[sample_event[i]];
+    }
+  }
+  size_t num_at_risk = num_samples_node;
+  for (size_t j = 0; j < num_node_timepoints; ++j) {
+    num_at_risk -= num_exits[j];
+    node_num_at_risk[j] = num_at_risk;
+  }
+
+  left_num_exits.resize(num_node_timepoints + 1);
+  left_num_events.resize(num_causes * num_node_timepoints);
+}
+
+void TreeSurvival::resetLeftChild() {
+  std::fill(left_num_exits.begin(), left_num_exits.end(), 0);
+  std::fill(left_num_events.begin(), left_num_events.end(), 0);
+}
+
+void TreeSurvival::addToLeftChild(size_t node_pos) {
+  ++left_num_exits[sample_exit[node_pos]];
+  if (sample_event[node_pos] != NO_EVENT) {
+    ++left_num_events[sample_event[node_pos]];
+  }
+}
+
+void TreeSurvival::findBestSplitValueEventTable(size_t nodeID, size_t varID, double& best_value, size_t& best_varID,
+    double& best_decrease) {
+
+  size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
+
+  // Sort samples in node by covariate value
+  std::vector<std::pair<double, size_t>> sorted;
+  sorted.reserve(num_samples_node);
+  for (size_t i = 0; i < num_samples_node; ++i) {
+    sorted.emplace_back(data->get_x(sampleIDs[start_pos[nodeID] + i], varID), i);
+  }
+  std::sort(sorted.begin(), sorted.end());
+
+  // Try next variable if all equal for this
+  if (sorted.front().first == sorted.back().first) {
+    return;
+  }
+
+  // Move samples from the right to the left child one by one and evaluate all splits between different values
+  resetLeftChild();
+  for (size_t i = 0; i < num_samples_node - 1; ++i) {
+    addToLeftChild(sorted[i].second);
+
+    // No split between equal values
+    if (sorted[i].first == sorted[i + 1].first) {
+      continue;
+    }
+
+    // Stop if minimal bucket size reached
+    size_t num_samples_left_child = i + 1;
+    size_t num_samples_right_child = num_samples_node - num_samples_left_child;
+    if (num_samples_right_child < (*min_bucket)[0]) {
+      break;
+    }
+    if (num_samples_left_child < (*min_bucket)[0]) {
+      continue;
+    }
+
+    double decrease = computeLogRankCompetingRisks(num_samples_left_child);
+    if (decrease <= 0) {
+      continue;
+    }
+
+    // Regularization
+    regularize(decrease, varID);
+
+    if (decrease > best_decrease) {
+      best_value = (sorted[i].first + sorted[i + 1].first) / 2;
+      best_varID = varID;
+      best_decrease = decrease;
+
+      // Use smaller value if average is numerically the same as the larger value
+      if (best_value == sorted[i + 1].first) {
+        best_value = sorted[i].first;
+      }
+    }
+  }
+}
+
+void TreeSurvival::findBestSplitValueEventTableUnordered(size_t nodeID, size_t varID, double& best_value,
+    size_t& best_varID, double& best_decrease) {
+
+  size_t num_samples_node = end_pos[nodeID] - start_pos[nodeID];
+
+  // Create possible split values
+  std::vector<double> factor_levels;
+  data->getAllValues(factor_levels, sampleIDs, varID, start_pos[nodeID], end_pos[nodeID]);
+
+  // Try next variable if all equal for this
+  if (factor_levels.size() < 2) {
+    return;
+  }
+
+  // Number of possible splits is 2^num_levels
+  size_t num_splits = (1ULL << factor_levels.size());
+
+  // Compute split statistic for each possible split
+  // Split where all left (0) or all right (1) are excluded
+  // The second half of numbers is just left/right switched the first half -> Exclude second half
+  for (size_t local_splitID = 1; local_splitID < num_splits / 2; ++local_splitID) {
+
+    // Compute overall splitID by shifting local factorIDs to global positions
+    size_t splitID = 0;
+    for (size_t j = 0; j < factor_levels.size(); ++j) {
+      if ((local_splitID & (1ULL << j))) {
+        double level = factor_levels[j];
+        size_t factorID = floor(level) - 1;
+        splitID = splitID | (1ULL << factorID);
+      }
+    }
+
+    // Samples go to the right child if bitwise splitID at position factorID is 1
+    resetLeftChild();
+    size_t num_samples_left_child = 0;
+    for (size_t i = 0; i < num_samples_node; ++i) {
+      double value = data->get_x(sampleIDs[start_pos[nodeID] + i], varID);
+      size_t factorID = floor(value) - 1;
+      if (!(splitID & (1ULL << factorID))) {
+        addToLeftChild(i);
+        ++num_samples_left_child;
+      }
+    }
+
+    // Stop if minimal bucket size reached
+    size_t num_samples_right_child = num_samples_node - num_samples_left_child;
+    if (num_samples_right_child < (*min_bucket)[0] || num_samples_left_child < (*min_bucket)[0]) {
+      continue;
+    }
+
+    double decrease = computeLogRankCompetingRisks(num_samples_left_child);
+    if (decrease <= 0) {
+      continue;
+    }
+
+    // Regularization
+    regularize(decrease, varID);
+
+    if (decrease > best_decrease) {
+      best_value = splitID;
+      best_varID = varID;
+      best_decrease = decrease;
+    }
+  }
+}
+
+double TreeSurvival::computeLogRankCompetingRisks(size_t num_samples_left) {
+
+  // Log-rank statistic for competing risks: Sum over the causes k of the squared standardized log-rank statistics
+  //   sum_k U_k^2 / V_k,
+  // with the score U_k and variance V_k of the log-rank test for the cause-specific hazard of cause k (events of
+  // other causes are censored). All causes are weighted equally. In contrast to a composite of the summed scores,
+  // |sum_k U_k| / sqrt(sum_k V_k), opposite effects on the causes do not cancel out.
+  // For a single cause this is the squared log-rank statistic.
+
+  size_t num_node_timepoints = node_timepointIDs.size();
+  double sum_squares = 0;
+  bool has_variance = false;
+
+  for (size_t k = 0; k < num_causes; ++k) {
+    double numerator = 0;
+    double denominator_squared = 0;
+    size_t num_at_risk_left = num_samples_left - left_num_exits[0];
+
+    for (size_t j = 0; j < num_node_timepoints; ++j) {
+      double di = (double) node_num_events[k * num_node_timepoints + j];
+      if (di > 0) {
+        double di1 = (double) left_num_events[k * num_node_timepoints + j];
+        double Yi = (double) node_num_at_risk[j];
+        double Yi1 = (double) num_at_risk_left;
+        numerator += di1 - Yi1 * (di / Yi);
+        if (node_num_at_risk[j] >= 2) {
+          denominator_squared += (Yi1 / Yi) * (1.0 - Yi1 / Yi) * ((Yi - di) / (Yi - 1)) * di;
+        }
+      }
+
+      // Reduce number of samples at risk for next timepoint
+      num_at_risk_left -= left_num_exits[j + 1];
+    }
+
+    if (denominator_squared > 0) {
+      sum_squares += numerator * numerator / denominator_squared;
+      has_variance = true;
+    }
+  }
+
+  if (!has_variance) {
+    return -1;
+  }
+  return sum_squares;
 }
 
 void TreeSurvival::computeChildDeathCounts(size_t nodeID, size_t varID, std::vector<double>& possible_split_values,

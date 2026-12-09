@@ -320,6 +320,19 @@ double computeConcordanceIndex(const Data& data, const std::vector<double>& sum_
     const std::vector<size_t>& sample_IDs, std::vector<double>* prediction_error_casewise);
 
 /**
+ * Compute concordance index for one cause with competing risks (Wolbers et al. 2009).
+ * A pair is comparable if one sample had an event of the cause and the other was still event-free at that time or
+ * had an event of another cause. Samples with events of other causes never experience the cause of interest.
+ * @param data Reference to Data object
+ * @param risk Predicted risk for each sample, e.g. the summed cumulative incidence function of the cause
+ * @param sample_IDs IDs of samples, for example OOB samples
+ * @param cause Cause of interest (status value)
+ * @return concordance index, 0.5 if there is no comparable pair
+ */
+double computeConcordanceIndexCompetingRisks(const Data& data, const std::vector<double>& risk,
+    const std::vector<size_t>& sample_IDs, size_t cause);
+
+/**
  * Convert a unsigned integer to string
  * @param number Number to convert
  * @return Converted number as string

@@ -77,6 +77,13 @@
 ##' For more details and recommendations, see Probst et al. (2019). 
 ##' To find the best hyperparameters, consider hyperparameter tuning with the \code{tuneRanger} or \code{mlr3} packages.
 ##' 
+##' Competing risks forests are grown if the status has more than one event type, i.e. for a \code{Surv()} object with a factor status (first level is censoring) or for a numeric status with values 0 (censoring), 1, 2, ... (causes) in the alternative interfaces.
+##' The terminal nodes save the Aalen-Johansen estimates of the cumulative incidence functions of all causes, which are averaged over the trees and returned as \code{cif} (sample x time x cause). 
+##' The splitting rule is the sum of the squared log-rank statistics of the causes, \eqn{\sum_k U_k^2 / V_k}, where \eqn{U_k} and \eqn{V_k} are the score and variance of the log-rank test for the cause-specific hazard of cause \eqn{k} (events of other causes are censored). 
+##' In contrast to the composite log-rank statistics of Ishwaran et al. (2014), which sum the scores of the causes, opposite effects of a variable on the causes do not cancel out. 
+##' The out-of-bag prediction error is one minus the concordance index for competing risks (Wolbers et al. 2009) of the summed cumulative incidence function, averaged over all causes. 
+##' Only the \code{"logrank"} splitting rule is available for competing risks and local (casewise) importance is not.
+##' 
 ##' Out-of-bag prediction error is calculated as accuracy (proportion of misclassified observations) for classification, as Brier score for probability estimation, as mean squared error (MSE) for regression and as one minus Harrell's C-index for survival.
 ##' Harrell's C-index is calculated based on the sum of the cumulative hazard function (CHF) over all timepoints, i.e., \code{rowSums(chf)}, where \code{chf} is the the out-of-bag CHF; for details, see Ishwaran et al. (2008).
 ##' Calculation of the out-of-bag prediction error can be turned off with \code{oob.error = FALSE}.
@@ -123,6 +130,7 @@
 ##' @param splitrule Splitting rule. For classification and probability estimation "gini", "extratrees" or "hellinger" with default "gini".
 ##'   For regression "variance", "extratrees", "maxstat", "beta" or "poisson" with default "variance".
 ##'   For survival "logrank", "extratrees", "C" or "maxstat" with default "logrank". 
+##'   For survival with competing risks "logrank" (sum of the squared log-rank statistics of the causes, see below for details). 
 ##' @param num.random.splits For "extratrees" splitrule.: Number of random splits to consider for each candidate splitting variable.
 ##' @param alpha For "maxstat" splitrule: Significance threshold to allow splitting.
 ##' @param minprop For "maxstat" splitrule: Lower quantile of covariate distribution to be considered for splitting.
@@ -148,7 +156,7 @@
 ##' @param seed Random seed. Default is \code{NULL}, which generates the seed from \code{R}. Set to \code{0} to ignore the \code{R} seed. 
 ##' @param na.action Handling of missing values. Set to "na.learn" to internally handle missing values (default, see below), to "na.omit" to omit observations with missing values and to "na.fail" to stop if missing values are found.
 ##' @param dependent.variable.name Name of dependent variable, needed if no formula given. For survival forests this is the time variable.
-##' @param status.variable.name Name of status variable, only applicable to survival data and needed if no formula given. Use 1 for event and 0 for censoring.
+##' @param status.variable.name Name of status variable, only applicable to survival data and needed if no formula given. Use 1 for event and 0 for censoring. For competing risks use 1, 2, ... for the causes.
 ##' @param classification Set to \code{TRUE} to grow a classification forest. Only needed if the data is a matrix or the response numeric. 
 ##' @param x Predictor data (independent variables), alternative interface to data with formula or dependent.variable.name.
 ##' @param y Response vector (dependent variable), alternative interface to data with formula or dependent.variable.name. For survival use a \code{Surv()} object or a matrix with time and status.
@@ -162,8 +170,10 @@
 ##'   \item{\code{r.squared}}{R squared. Also called explained variance or coefficient of determination (regression only). Computed on out-of-bag data.}
 ##'   \item{\code{confusion.matrix}}{Contingency table for classes and predictions based on out-of-bag samples (classification only).}
 ##'   \item{\code{unique.death.times}}{Unique death times (survival only).}
-##'   \item{\code{chf}}{Estimated cumulative hazard function for each sample (survival only).}
-##'   \item{\code{survival}}{Estimated survival function for each sample (survival only).}
+##'   \item{\code{chf}}{Estimated cumulative hazard function for each sample (survival only, not for competing risks).}
+##'   \item{\code{survival}}{Estimated survival function for each sample (survival only). With competing risks the event-free survival.}
+##'   \item{\code{cif}}{Estimated cumulative incidence function for each sample, timepoint and cause (competing risks only).}
+##'   \item{\code{causes}}{Names of the causes (competing risks only).}
 ##'   \item{\code{call}}{Function call.}
 ##'   \item{\code{num.trees}}{Number of trees.}
 ##'   \item{\code{num.independent.variables}}{Number of independent variables.}
@@ -224,6 +234,8 @@
 ##'   \item Nembrini, S., Koenig, I. R. & Wright, M. N. (2018). The revival of the Gini Importance? Bioinformatics. \doi{10.1093/bioinformatics/bty373}.
 ##'   \item Breiman, L. (2001). Random forests. Mach Learn, 45:5-32. \doi{10.1023/A:1010933404324}. 
 ##'   \item Ishwaran, H., Kogalur, U. B., Blackstone, E. H., & Lauer, M. S. (2008). Random survival forests. Ann Appl Stat 2:841-860. \doi{10.1097/JTO.0b013e318233d835}. 
+##'   \item Ishwaran, H., Gerds, T. A., Kogalur, U. B., Moore, R. D., Gange, S. J. & Lau, B. M. (2014). Random survival forests for competing risks. Biostatistics 15:757-773. \doi{10.1093/biostatistics/kxu010}.
+##'   \item Wolbers, M., Koller, M. T., Witteman, J. C. M. & Steyerberg, E. W. (2009). Prognostic models with competing risks: methods and application to coronary risk prediction. Epidemiology 20:555-561. \doi{10.1097/EDE.0b013e3181a39056}.
 ##'   \item Malley, J. D., Kruppa, J., Dasgupta, A., Malley, K. G., & Ziegler, A. (2012). Probability machines: consistent probability estimation using nonparametric learning machines. Methods Inf Med 51:74-81. \doi{10.3414/ME00-01-0052}.
 ##'   \item Hastie, T., Tibshirani, R., Friedman, J. (2009). The Elements of Statistical Learning. Springer, New York. 2nd edition.
 ##'   \item Geurts, P., Ernst, D., Wehenkel, L. (2006). Extremely randomized trees. Mach Learn 63:3-42. \doi{10.1007/s10994-006-6226-1}.
@@ -297,7 +309,12 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
           y <- data[, dependent.variable.name, drop = TRUE]
           x <- data[, !(colnames(data) %in% dependent.variable.name), drop = FALSE]
         } else {
-          y <- survival::Surv(data[, dependent.variable.name], data[, status.variable.name]) 
+          status <- data[, status.variable.name, drop = TRUE]
+          if (is.numeric(status) && any(status > 1, na.rm = TRUE)) {
+            ## Competing risks: Status is the cause of the event
+            status <- factor(status, levels = 0:max(status, na.rm = TRUE))
+          }
+          y <- survival::Surv(data[, dependent.variable.name, drop = TRUE], status) 
           x <- data[, !(colnames(data) %in% c(dependent.variable.name, status.variable.name)), drop = FALSE]
         }
       }
@@ -468,7 +485,13 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
           levels.ordered <- levels(xx)
         } else if (inherits(y, "Surv")) {
           ## Use median survival if available or largest quantile available in all strata if median not available
-          levels.ordered <- largest.quantile(y ~ xx)
+          ## With competing risks use the time to the first event of any cause
+          if (isTRUE(attr(y, "type") == "mright")) {
+            y.any <- survival::Surv(unclass(y)[, 1], unclass(y)[, 2] > 0)
+          } else {
+            y.any <- y
+          }
+          levels.ordered <- largest.quantile(y.any ~ xx)
           
           ## Get all levels not in node
           levels.missing <- setdiff(levels(xx), levels.ordered)
@@ -1007,10 +1030,27 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     order.snps <- FALSE
   }
   
-  ## No competing risks check
+  ## Competing risks if more than one event type: Status is the cause of the event (1, 2, ...), 0 for censoring
+  num.causes <- 1
   if (treetype == 5) {
-    if (!all(y.mat[, 2] %in% 0:1)) {
-      stop("Error: Competing risks not supported yet. Use status=1 for events and status=0 for censoring.")
+    status <- y.mat[, 2]
+    if (anyNA(status) || any(status < 0) || any(status != round(status))) {
+      stop("Error: Invalid status. Use status=0 for censoring and status=1 for events. For competing risks use status=1,2,... for the causes or a Surv() object with a factor status.")
+    }
+    num.causes <- max(1, status)
+    if (num.causes > 1) {
+      if (splitrule != "logrank") {
+        stop("Error: For competing risks only the 'logrank' splitrule is available.")
+      }
+      if (importance.mode == 6) {
+        stop("Error: Local (casewise) importance not available for competing risks.")
+      }
+      if (inherits(y, "Surv") && !is.null(attr(y, "states"))) {
+        ## Causes up to the last one with events
+        causes <- attr(y, "states")[seq_len(num.causes)]
+      } else {
+        causes <- as.character(seq_len(num.causes))
+      }
     }
   }
   
@@ -1067,9 +1107,16 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     if (is.vector(result$predictions)) {
       result$predictions <- matrix(result$predictions, nrow = 1)
     }
-    result$chf <- result$predictions
-    result$predictions <- NULL
-    result$survival <- exp(-result$chf)
+    if (num.causes > 1) {
+      ## Competing risks: Cumulative incidence function for each cause and event-free survival
+      result$cif <- cif.array(result$predictions, causes)
+      result$predictions <- NULL
+      result$survival <- 1 - rowSums(unname(result$cif), dims = 2)
+    } else {
+      result$chf <- result$predictions
+      result$predictions <- NULL
+      result$survival <- exp(-result$chf)
+    }
   } else if (treetype == 9 && oob.error) {
     if (is.list(result$predictions)) {
       result$predictions <- do.call(rbind, result$predictions)
@@ -1104,6 +1151,9 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
   if (treetype == 3) {
     result$r.squared <- 1 - result$prediction.error / var(y)
   }
+  if (num.causes > 1) {
+    result$causes <- causes
+  }
   result$call <- sys.call()
   result$importance.mode <- importance
   if (use.sparse.data) {
@@ -1120,6 +1170,9 @@ ranger <- function(formula = NULL, data = NULL, num.trees = 500, mtry = NULL,
     }
     result$forest$independent.variable.names <- independent.variable.names
     result$forest$treetype <- result$treetype
+    if (num.causes > 1) {
+      result$forest$causes <- causes
+    }
     class(result$forest) <- "ranger.forest"
     
     ## Save covariate levels

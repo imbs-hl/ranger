@@ -101,6 +101,9 @@ deforest.ranger <- function(object, which.trees = NULL, warn = TRUE, ...) {
   if (!is.null(object$survival)) {  # survival forests
     object$survival[] <- NA
   }
+  if (!is.null(object$cif)) {  # survival forests with competing risks
+    object$cif[] <- NA
+  }
   if (object$importance.mode != "none") {  # variable importance
     object$importance.mode <- NA
     object$variable.importance[] <- NA

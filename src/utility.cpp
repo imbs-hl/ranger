@@ -316,6 +316,53 @@ double computeConcordanceIndex(const Data& data, const std::vector<double>& sum_
   return (concordance / permissible);
 }
 
+double computeConcordanceIndexCompetingRisks(const Data& data, const std::vector<double>& risk,
+    const std::vector<size_t>& sample_IDs, size_t cause) {
+
+  double concordance = 0;
+  double permissible = 0;
+
+  for (size_t i = 0; i < risk.size(); ++i) {
+    size_t sample_i = sample_IDs.empty() ? i : sample_IDs[i];
+    double time_i = data.get_y(sample_i, 0);
+    double status_i = data.get_y(sample_i, 1);
+    bool event_i = status_i == (double) cause;
+    bool competing_i = status_i != 0 && !event_i;
+
+    for (size_t j = i + 1; j < risk.size(); ++j) {
+      size_t sample_j = sample_IDs.empty() ? j : sample_IDs[j];
+      double time_j = data.get_y(sample_j, 0);
+      double status_j = data.get_y(sample_j, 1);
+      bool event_j = status_j == (double) cause;
+      bool competing_j = status_j != 0 && !event_j;
+
+      // The sample with the event of interest should have the higher risk
+      double risk_event, risk_other;
+      if (event_i && (time_i < time_j || competing_j)) {
+        risk_event = risk[i];
+        risk_other = risk[j];
+      } else if (event_j && (time_j < time_i || competing_i)) {
+        risk_event = risk[j];
+        risk_other = risk[i];
+      } else {
+        continue;
+      }
+
+      if (risk_event > risk_other) {
+        concordance += 1;
+      } else if (risk_event == risk_other) {
+        concordance += 0.5;
+      }
+      permissible += 1;
+    }
+  }
+
+  if (permissible == 0) {
+    return 0.5;
+  }
+  return concordance / permissible;
+}
+
 std::string uintToString(uint number) {
 #if WIN_R_BUILD == 1
   std::stringstream temp;
